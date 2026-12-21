@@ -1,40 +1,14 @@
 import os
-import shutil
-import time
-import json
-import re
-import ollama
-import pdfplumber
-import openpyxl
-from docx import Document
-from pptx import Presentation
-import customtkinter as ctk
+import sys
 from threading import Thread
+from tkinter import messagebox
 
+import customtkinter as ctk
+import ollama
+
+import sorter_core as core
 import theme
-
-theme.init_fonts()
-ctk.set_appearance_mode("Dark")
-
-# the local model doing the routing. any instruct model works, swap the name
-# and `ollama pull` it. qwen2.5:7b is the sweet spot on 16gb: smart enough to
-# read a doc and actually get the category right, fast enough to not crawl.
-OLLAMA_MODEL = "qwen2.5:7b"
-
-# the model is forced to answer in this exact shape. category is an enum, so it
-# literally can't invent a folder that doesn't exist, no more cleaning up
-# garbage categories after the fact.
-ROUTING_SCHEMA = {
-    "type": "object",
-    "properties": {
-        "category": {"type": "string", "enum": ["SCHOOL", "WORK", "PERSONAL", "FINANCE", "UNSORTED"]},
-        "subject": {"type": "string"},
-        "new_name": {"type": "string"},
-    },
-    "required": ["category", "subject", "new_name"],
-}
-
-VALID_CATEGORIES = {"SCHOOL", "WORK", "PERSONAL", "FINANCE"}
+from cli import DEFAULT_DEST
 
 
 class FrankenSorterApp(ctk.CTk):
@@ -48,9 +22,10 @@ class FrankenSorterApp(ctk.CTk):
         # sort is mid-flight, otherwise people spam-click and kick off two runs.
         self.source_folder = ""
 
-        # default to the desktop. expanduser sorts out ~ on both mac and windows
-        # so i don't have to hardcode a path per os.
-        self.dest_folder = os.path.expanduser("~/Desktop/Franken_Sorted")
+        self.dest_folder = DEFAULT_DEST
+
+        # the last preview, waiting for a yes. changing either folder bins it.
+        self.plan = None
 
         self.stop_requested = False
         self.is_running = False
@@ -88,6 +63,7 @@ class FrankenSorterApp(ctk.CTk):
 
         self.build_header(self.main_frame)
         self.build_panel_row(self.main_frame)
+        self.build_options_row(self.main_frame)
         self.build_progress_row(self.main_frame)
         self.build_activity_panel(self.main_frame)
         self.build_footer(self.main_frame)
@@ -177,6 +153,23 @@ class FrankenSorterApp(ctk.CTk):
         button.pack(side="right", padx=20, pady=14)
         return eyebrow, value, button
 
+    def build_options_row(self, parent):
+        row = ctk.CTkFrame(parent, fg_color="transparent")
+        row.pack(fill="x", pady=(0, 16))
+
+        self.preview_switch = ctk.CTkSwitch(
+            row, text="Preview first, move nothing", font=self.font_body,
+            switch_width=44, switch_height=22, command=self.on_toggle_preview,
+        )
+        self.preview_switch.pack(side="left")
+        self.preview_switch.select()  # always starts on, moving files is opt-in
+
+        self.btn_undo = ctk.CTkButton(
+            row, text="Undo Last Sort", width=140, corner_radius=0, border_width=1,
+            font=self.font_button, command=self.start_undo,
+        )
+        self.btn_undo.pack(side="right")
+
     def build_progress_row(self, parent):
         row = ctk.CTkFrame(parent, fg_color="transparent")
         row.pack(fill="x", pady=(0, 5))
@@ -209,13 +202,19 @@ class FrankenSorterApp(ctk.CTk):
         self.status_label.pack(side="left")
 
         self.btn_run = ctk.CTkButton(
-            footer, text="Sort Files", width=140, corner_radius=0,
+            footer, text="Preview", width=120, corner_radius=0,
             command=self.start_process, state="disabled", font=self.font_button,
         )
         self.btn_run.pack(side="right")
 
+        self.btn_apply = ctk.CTkButton(
+            footer, text="Apply Plan", width=120, corner_radius=0, border_width=1,
+            command=self.start_apply, state="disabled", font=self.font_button,
+        )
+        self.btn_apply.pack(side="right", padx=(0, 10))
+
         self.btn_stop = ctk.CTkButton(
-            footer, text="Stop", width=110, corner_radius=0, border_width=1,
+            footer, text="Stop", width=100, corner_radius=0, border_width=1,
             command=self.request_stop, state="disabled", font=self.font_button,
         )
         self.btn_stop.pack(side="right", padx=(0, 10))
@@ -237,10 +236,12 @@ class FrankenSorterApp(ctk.CTk):
 
         self.appearance_label.configure(text_color=p["ink_3"])
         self.mode_label.configure(text_color=p["ink_3"])
-        self.appearance_switch.configure(
-            fg_color=p["surface_2"], progress_color=p["brand"],
-            button_color=p["bg"], button_hover_color=p["surface"],
-        )
+        for switch in (self.appearance_switch, self.preview_switch):
+            switch.configure(
+                fg_color=p["surface_2"], progress_color=p["brand"],
+                button_color=p["bg"], button_hover_color=p["surface"],
+            )
+        self.preview_switch.configure(text_color=p["ink_2"])
 
         for frame in (self.src_frame, self.dest_frame, self.log_frame):
             frame.configure(fg_color=p["surface"], border_color=p["rule"])
@@ -254,7 +255,7 @@ class FrankenSorterApp(ctk.CTk):
         brand_hover = "#C8D62F"
         self.btn_run.configure(fg_color=p["brand"], text_color=p["brand_fg"], hover_color=brand_hover)
 
-        for outline_btn in (self.btn_src, self.btn_dest, self.btn_stop):
+        for outline_btn in (self.btn_src, self.btn_dest, self.btn_stop, self.btn_apply, self.btn_undo):
             outline_btn.configure(
                 fg_color="transparent", border_color=p["rule_2"], text_color=p["ink_2"],
                 hover_color=p["surface_2"],
@@ -293,13 +294,17 @@ class FrankenSorterApp(ctk.CTk):
         self.log_display.see("end")
         self.log_display.configure(state="disabled")
 
-    def toggle_ui(self, is_running):
-        state_run = "disabled" if is_running else "normal"
-        state_stop = "normal" if is_running else "disabled"
-        self.after(0, lambda: self.btn_run.configure(state=state_run))
-        self.after(0, lambda: self.btn_stop.configure(state=state_stop))
-        self.after(0, lambda: self.btn_src.configure(state=state_run))
-        self.after(0, lambda: self.btn_dest.configure(state=state_run))
+    def refresh_buttons(self):
+        """one place that decides what's clickable, from the state we're in."""
+        def apply():
+            busy = self.is_running
+            state = lambda ok: "normal" if ok else "disabled"
+            self.btn_run.configure(state=state(not busy and self.source_folder))
+            self.btn_apply.configure(state=state(not busy and self.plan and self.plan["moves"]))
+            self.btn_stop.configure(state=state(busy and not self.stop_requested))
+            for widget in (self.btn_src, self.btn_dest, self.btn_undo, self.preview_switch):
+                widget.configure(state=state(not busy))
+        self.after(0, apply)
 
     # --- core logic ---
 
@@ -307,11 +312,15 @@ class FrankenSorterApp(ctk.CTk):
         """on startup, make sure ollama is up and the model is actually pulled.
         the two most common 'why isn't it working' reasons, caught upfront."""
         try:
+            model = core.load_config()["model"]
             names = [m.model for m in ollama.list().models]
-            if any(n.startswith(OLLAMA_MODEL) for n in names):
-                self.update_status(f"{OLLAMA_MODEL} ready", "pos")
+            if any(n.startswith(model) for n in names):
+                self.update_status(f"{model} ready", "pos")
             else:
-                self.update_status(f"Run: ollama pull {OLLAMA_MODEL}", "neg")
+                self.update_status(f"Run: ollama pull {model}", "neg")
+        except core.SorterError as e:
+            self.update_status("Config problem, see activity", "neg")
+            self.log(str(e))
         except Exception:
             self.update_status("Local AI offline, start Ollama", "neg")
 
@@ -320,7 +329,8 @@ class FrankenSorterApp(ctk.CTk):
         if folder:
             self.source_folder = folder
             self.src_value.configure(text=folder)
-            self.btn_run.configure(state="normal")
+            self.plan = None
+            self.refresh_buttons()
             self.log(f"Source set to {folder}")
 
     def select_dest(self):
@@ -328,7 +338,12 @@ class FrankenSorterApp(ctk.CTk):
         if folder:
             self.dest_folder = folder
             self.dest_value.configure(text=folder)
+            self.plan = None
+            self.refresh_buttons()
             self.log(f"Destination set to {folder}")
+
+    def on_toggle_preview(self):
+        self.btn_run.configure(text="Preview" if self.preview_switch.get() else "Sort Files")
 
     def request_stop(self):
         """flag the run to bail out, but only after the current file finishes,
@@ -338,216 +353,93 @@ class FrankenSorterApp(ctk.CTk):
             self.btn_stop.configure(text="Stopping…", state="disabled")
             self.log("Stopping after the current file…")
 
-    def start_process(self):
-        if not self.source_folder: return
+    def start_job(self, job):
+        """lock the ui and do the actual work off-thread so the window stays
+        responsive. whatever happens in there, the buttons come back."""
         self.is_running = True
         self.stop_requested = False
         self.progress.set(0)
-        self.toggle_ui(is_running=True)
+        self.progress_pct.configure(text="0%")
         self.btn_stop.configure(text="Stop")
+        self.refresh_buttons()
 
-        # do the actual work off-thread so the window stays responsive.
-        Thread(target=self.organize_logic, daemon=True).start()
+        def run():
+            try:
+                job()
+            except core.SorterError as e:
+                self.log(str(e))
+            except Exception as e:
+                self.log(f"Something went wrong: {e}")
+            finally:
+                self.is_running = False
+                self.refresh_buttons()
 
-    def get_real_extension(self, filename):
-        """if a file lost its extension somewhere, take a guess from the tail of
-        the name so it doesn't end up extension-less on the other side."""
-        ext = os.path.splitext(filename)[1].lower()
-        if ext == '':
-            fname_lower = filename.lower()
-            if fname_lower.endswith('pdf'): return '.pdf'
-            if fname_lower.endswith('docx'): return '.docx'
-            if fname_lower.endswith('pptx'): return '.pptx'
-            if fname_lower.endswith('xlsx'): return '.xlsx'
-        return ext
+        Thread(target=run, daemon=True).start()
 
-    def extract_text(self, path, filename):
-        """grab a sample of the document's text for the model to read. capped so
-        we're not shoving a whole textbook into the prompt."""
-        ext = self.get_real_extension(filename)
+    def start_process(self):
+        if not self.source_folder: return
+        preview_only = bool(self.preview_switch.get())
+        if not preview_only and not messagebox.askyesno(
+            "Sort without a preview?",
+            f"This moves files out of {self.source_folder} as soon as it's done reading them. You can undo it after.",
+        ):
+            return
+        self.start_job(lambda: self.preview_job(then_apply=not preview_only))
 
-        # don't even try to open something huge, it'll just hang the app.
-        if os.path.getsize(path) > 50 * 1024 * 1024:  # 50 mb
-            self.log("Skipped, file is larger than 50MB")
-            return None
+    def start_apply(self):
+        if not self.plan: return
+        if messagebox.askyesno("Apply this plan?", f"Move {len(self.plan['moves'])} files into {self.plan['dest']}? You can undo it after."):
+            self.start_job(self.apply_job)
 
+    def start_undo(self):
         try:
-            if ext == ".pdf":
-                with pdfplumber.open(path) as pdf:
-                    return "".join([p.extract_text() or "" for p in pdf.pages[:2]])[:1200]
+            run = core.last_run()
+        except core.SorterError as e:
+            self.log(str(e))
+            return
+        if not run:
+            self.log("Nothing to undo.")
+            return
+        count = sum(not m.get("undone") for m in run["moves"])
+        if messagebox.askyesno("Undo last sort?", f"Put {count} files from {run['started']} back in {run['source']}?"):
+            self.start_job(self.undo_job)
 
-            elif ext == ".docx":
-                doc = Document(path)
-                return "\n".join([p.text for p in doc.paragraphs[:15]])[:1200]
+    # --- jobs, these run on the worker thread ---
 
-            elif ext == ".pptx":
-                prs = Presentation(path)
-                text_content = []
-                for slide in list(prs.slides)[:3]:
-                    for shape in slide.shapes:
-                        # python-pptx shapes don't all have text, and pylance
-                        # doesn't know that, so getattr our way through safely.
-                        if getattr(shape, "has_text_frame", False):
-                            text_frame = getattr(shape, "text_frame", None)
-                            if text_frame:
-                                for paragraph in getattr(text_frame, "paragraphs", []):
-                                    text_content.append(getattr(paragraph, "text", ""))
-                return "\n".join(text_content)[:1200]
-
-            elif ext == ".xlsx":
-                # data_only so we read the actual values, not the formulas.
-                wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
-                return f"Workbook sheets: {', '.join(wb.sheetnames)}"
-
-            return None
-        except Exception:
-            self.log("Couldn't read file, skipping")
-            return None
-
-    def get_ai_decision(self, filename, content):
-        """hybrid router: the model reads every file and makes the call, then
-        regex overrides it on the stuff it can prove. the model's pinned to a
-        json schema, so it can't wander off and hand back a paragraph instead
-        of an answer."""
-        # the sure thing, a real course code in the name is a school file, full stop,
-        # and i trust that over whatever the model thinks. the catch: "scan0042"
-        # and "IMG_1234" look exactly like course codes, so blocklist the usual
-        # camera/scanner/generic junk prefixes before trusting the match.
-        course_match = re.search(r'\b([A-Za-z]{3,4})\s?(\d{3,5})\b', filename)
-        forced_course = None
-        if course_match:
-            prefix = course_match.group(1).lower()
-            junk_prefixes = {"scan", "img", "dsc", "dcim", "mvi", "vid", "mov",
-                             "pxl", "pic", "doc", "file", "page", "copy", "scr"}
-            if prefix not in junk_prefixes:
-                forced_course = (course_match.group(1) + course_match.group(2)).upper()
-
-        school_keywords = ["assignment", "rubric", "lecture", "homework", "math", "calculus", "course", "exam", "syllabus"]
-        is_obvious_school = any(word in filename.lower() for word in school_keywords)
-
-        # every file still goes to the model, the name plus a peek at the
-        # contents, and it reasons about where the file actually belongs.
-        system_prompt = (
-            "You sort files into folders. Read the filename and the text sample, "
-            "then decide where the file belongs based on what it's actually about, "
-            "not just its name. Answer in the given JSON schema, nothing else."
+    def preview_job(self, then_apply):
+        self.plan = None
+        plan = core.build_plan(
+            self.source_folder, self.dest_folder, core.load_config(),
+            log=self.log, progress=self.update_progress, should_stop=lambda: self.stop_requested,
         )
-        user_prompt = f"""Filename: {filename}
-Text sample: {content[:1000] if content else '(no readable text)'}
+        if not plan["moves"]:
+            self.log("Nothing to sort.")
+            return
+        core.write_json(core.LAST_PLAN_PATH, plan)
+        self.plan = plan
+        if then_apply and not self.stop_requested:
+            self.apply_job()
+            return
+        self.log(f"The plan:\n\n{core.format_plan(plan)}\n")
+        self.log(f"Saved to {core.LAST_PLAN_PATH}. Apply Plan does exactly this.")
 
-Categories:
-- SCHOOL: coursework, lectures, assignments, syllabi, exams
-- WORK: job docs, resumes, meeting notes, client material
-- FINANCE: invoices, receipts, statements, taxes, budgets
-- PERSONAL: anything personal that isn't the above
-- UNSORTED: only if you genuinely can't tell
+    def apply_job(self):
+        plan, self.plan = self.plan, None  # a plan's only good once
+        moved, skipped = core.apply_plan(
+            plan, log=self.log, progress=self.update_progress, should_stop=lambda: self.stop_requested,
+        )
+        self.log(f"Done. Moved {moved}, skipped {skipped}.")
 
-subject: for SCHOOL, the course code (e.g. INFO2603) or the subject name; otherwise "General".
-new_name: a short, readable PascalCase name for the file. no extension."""
-
-        try:
-            response = ollama.chat(
-                model=OLLAMA_MODEL,
-                messages=[
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": user_prompt},
-                ],
-                format=ROUTING_SCHEMA,        # forces valid json in the exact shape we want
-                options={"temperature": 0},   # deterministic, the same file sorts the same way every time
-            )
-            data = json.loads(response["message"]["content"])
-
-            category = str(data.get("category", "UNSORTED")).upper().strip()
-            subject = str(data.get("subject", "General")).strip().replace(" ", "")
-            new_name = str(data.get("new_name", "")).strip()
-
-            # regex beats the model when it actually found a course code.
-            if forced_course:
-                category = "SCHOOL"
-                subject = forced_course
-            elif is_obvious_school and category != "SCHOOL":
-                category = "SCHOOL"
-
-            # tidy up the edge cases.
-            if subject.upper() in ["NONE", "", "N/A", "NULL"]:
-                subject = "General"
-            if category not in VALID_CATEGORIES:
-                category = "UNSORTED"
-
-            # never trust the model with the extension, strip anything illegal
-            # from its name and staple the real extension back on.
-            base = os.path.splitext(new_name)[0] if new_name else os.path.splitext(filename)[0]
-            base = re.sub(r'[\\/:*?"<>|]', "", base).strip()
-            new_name = f"{base}{self.get_real_extension(filename)}" if base else filename
-
-            return {"category": category, "subject": subject, "new_name": new_name}
-        except Exception:
-            self.log("Couldn't read the model's answer, leaving this one unsorted")
-            return None
-
-    def organize_logic(self):
-        """the main loop: walk the folder, read each file, ask where it goes, move it."""
-        try:
-            files = [f for f in os.listdir(self.source_folder) if not f.startswith('.')]
-            # skip our own output folders so a re-run doesn't try to sort what it
-            # already sorted and loop on itself.
-            files = [f for f in files if f != "None" and f != "UNSORTED" and f not in VALID_CATEGORIES]
-
-            total_files = len(files)
-            if total_files == 0:
-                self.log("Nothing to sort, folder is empty.")
-                return
-
-            self.log(f"Sorting {total_files} files…")
-
-            for index, filename in enumerate(files):
-                # bail here if stop was pressed, safe spot, between files.
-                if self.stop_requested: break
-
-                path = os.path.join(self.source_folder, filename)
-                if os.path.isdir(path): continue
-
-                self.log(f"Reading {filename}")
-                content = self.extract_text(path, filename)
-                decision = self.get_ai_decision(filename, content)
-
-                # if the model bailed entirely, drop the file in UNSORTED rather
-                # than lose track of it.
-                cat = decision["category"] if decision else "UNSORTED"
-                sub = decision["subject"] if decision else "General"
-                name = decision["new_name"] if decision else filename
-
-                # build the folder path under wherever the user pointed us.
-                target = os.path.join(self.dest_folder, cat)
-                if cat == "SCHOOL":
-                    target = os.path.join(target, sub)
-
-                os.makedirs(target, exist_ok=True)
-                final_path = os.path.join(target, name)
-
-                # name clash? tack on a timestamp instead of clobbering the file.
-                if os.path.exists(final_path):
-                    base, ext = os.path.splitext(name)
-                    final_path = os.path.join(target, f"{base}_{int(time.time())}{ext}")
-
-                try:
-                    shutil.move(path, final_path)
-                    self.log(f"Sorted into {cat}/{sub}")
-                except Exception as e:
-                    self.log(f"Couldn't move file: {e}")
-
-                self.update_progress((index + 1) / total_files)
-
-            self.log("Done.")
-
-        except Exception as e:
-            self.log(f"Something went wrong: {e}")
-        finally:
-            # always hand the ui back, even if the loop blew up mid-run.
-            self.is_running = False
-            self.toggle_ui(is_running=False)
+    def undo_job(self):
+        restored, failed = core.undo_last(log=self.log, progress=self.update_progress)
+        self.log(f"Put back {restored} files." + (f" {failed} couldn't go back." if failed else ""))
 
 
 if __name__ == "__main__":
+    if len(sys.argv) > 1:
+        import cli
+        sys.exit(cli.main())
+    theme.init_fonts()
+    ctk.set_appearance_mode("Dark")
     app = FrankenSorterApp()
     app.mainloop()

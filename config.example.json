@@ -1,0 +1,26 @@
+{
+  "model": "gemma4:e4b",
+  "text_chars": 4000,
+  "rename": "unclear",
+  "courses": {
+    "PROG23672": "Data Structures and Algorithms",
+    "INFO2603": ""
+  },
+  "folders": {
+    "Work": "resumes, cover letters, job documents, client and business material, own software projects",
+    "Personal": {
+      "IDs & Documents": "passports, licences, visas, certificates, signatures, recovery codes, official letters",
+      "Medical": "doctor's notes, prescriptions, test results, health insurance",
+      "Housing": "leases, rent, utilities, viewings and photos of a place to live",
+      "Photos": "photos and selfies from a phone or camera",
+      "Media & Games": "music, videos, comics, books, wallpapers, textures, game files, art",
+      "Other": "personal, but none of the above"
+    },
+    "Finance": {
+      "Receipts": "receipts, invoices, order and payment confirmations",
+      "Statements": "bank, card, phone and account statements",
+      "Taxes": "tax slips, returns, assessments",
+      "Other": "budgets, investing, trading research, market data"
+    }
+  }
+}

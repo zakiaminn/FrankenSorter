@@ -12,3 +12,6 @@ __pycache__/
 venv/
 env/
 .env
+
+# --- Yours, not the repo's ---
+config.json
