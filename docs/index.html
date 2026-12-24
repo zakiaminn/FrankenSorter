@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>FrankenSorter, a local AI file sorter</title>
-<meta name="description" content="FrankenSorter is a privacy-first desktop app that reads your documents and files them away locally, using regex and a local LLM. No cloud, no upload.">
+<meta name="description" content="FrankenSorter is a privacy-first desktop app that reads your documents and files them away locally, using regex and a local LLM. It shows you every move first and can undo it. No cloud, no upload.">
 <meta property="og:title" content="FrankenSorter, a local AI file sorter">
-<meta property="og:description" content="Reads your documents and files them away, all on your own machine. A local model reads every file, and regex overrides it when the filename gives the answer away.">
+<meta property="og:description" content="Reads your documents and files them away, all on your own machine. A local model reads every file, and nothing moves until you have seen the plan.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://zakiaminn.github.io/FrankenSorter/">
 <meta property="og:image" content="https://zakiaminn.github.io/FrankenSorter/assets/og-image.png">
@@ -121,7 +121,7 @@ section{padding:66px 0}
 .card.wide code{background:color-mix(in srgb,var(--brand) 22%,transparent)}
 
 /* ---- steps ------------------------------------------------------------- */
-.steps{display:grid;grid-template-columns:repeat(3,1fr);gap:24px}
+.steps{display:grid;grid-template-columns:repeat(4,1fr);gap:24px}
 .step{border-top:2px solid var(--brand);padding-top:18px}
 .step h3{font-family:var(--sans);font-weight:600;font-size:20px;margin:0 0 8px}
 .step p{margin:0;color:var(--ink-2);font-size:15px}
@@ -154,6 +154,9 @@ footer{border-top:1px solid var(--rule);padding:48px 0 60px;margin-top:20px}
 }
 @keyframes rise{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:none}}
 
+@media (max-width:960px){
+  .steps{grid-template-columns:repeat(2,1fr)}
+}
 @media (max-width:720px){
   .grid{grid-template-columns:1fr}
   .steps{grid-template-columns:1fr}
@@ -186,7 +189,7 @@ footer{border-top:1px solid var(--rule);padding:48px 0 60px;margin-top:20px}
         <path d="M6,12 L314,12" fill="none" stroke="var(--brand)" stroke-width="9" stroke-linecap="round"/>
       </svg>
     </h1>
-    <p class="lede">reads each document and files it under school, work, personal, or finance. locally, and nothing gets uploaded.</p>
+    <p class="lede">reads each document and files it under school, work, personal, or finance. it shows you the plan before it moves anything, and nothing gets uploaded.</p>
     <div class="cta">
       <a class="btn btn-fill" href="https://github.com/zakiaminn/FrankenSorter">view on github <span class="arw">&rarr;</span></a>
       <a class="btn btn-ghost" href="#how">see how it works</a>
@@ -199,6 +202,7 @@ footer{border-top:1px solid var(--rule);padding:48px 0 60px;margin-top:20px}
           <source src="assets/FrankenSorter-demo.mp4" type="video/mp4">
         </video>
       </div>
+      <p class="deps">recorded on an earlier version, before preview, undo and gemma 4.</p>
     </div>
   </div>
 
@@ -213,20 +217,28 @@ footer{border-top:1px solid var(--rule);padding:48px 0 60px;margin-top:20px}
         <p>the model runs on your own machine through ollama. no rate limits, no subscription, nothing ever leaves the box.</p>
       </div>
       <div class="card">
+        <div class="k">preview first, undo after</div>
+        <p>you get every move and rename up front, and nothing is touched until you say so. every move is written down before it happens, so one click puts the last sort back.</p>
+      </div>
+      <div class="card">
         <div class="k">regex overrides the model</div>
-        <p>every file gets the model's read, but regex has the final say on the calls it can prove. a course code like <code>PROG23672</code> in the filename is school, full stop, whatever the model thought. junk prefixes like <code>IMG</code> and <code>SCAN</code> are blocklisted so a photo doesn't read as a course.</p>
+        <p>a course code like <code>PROG23672</code> in the filename is school, full stop, whatever the model thought. a code printed inside a school document counts too, as long as it's the only one. junk like <code>IMG_1234</code> doesn't get to pass as a course.</p>
       </div>
       <div class="card">
         <div class="k">can't go off-script</div>
-        <p>the model answers against a json schema where the category is an enum, so it literally can't return a folder that doesn't exist. temperature's pinned to 0, so the same file sorts the same way every time.</p>
+        <p>the model answers against a json schema where the folder is an enum built from your config, so it literally can't hand back a folder that doesn't exist. temperature's pinned to 0, so the same file sorts the same way every time.</p>
       </div>
       <div class="card">
-        <div class="k">reads real documents</div>
-        <p>pulls text from <code>.pdf</code>, <code>.docx</code> and <code>.pptx</code>, plus sheet names from <code>.xlsx</code>, and shrugs off malformed files instead of crashing on them.</p>
+        <div class="k">reads documents, looks at pictures</div>
+        <p>text from <code>.pdf</code>, <code>.docx</code>, <code>.pptx</code>, <code>.xlsx</code>, <code>.txt</code>, <code>.md</code> and <code>.csv</code>. screenshots, photos and scanned pdfs go to the model as images. everything else goes by filename.</p>
+      </div>
+      <div class="card">
+        <div class="k">the ui never freezes</div>
+        <p>built with customtkinter, and the sorting runs on a background thread so the window stays responsive. the stop button halts cleanly between files.</p>
       </div>
       <div class="card wide">
-        <div class="k">the ui never freezes</div>
-        <p>built with customtkinter, and the sorting runs on a background thread so the window stays responsive. the stop button halts cleanly between files, so nothing's ever left half-moved.</p>
+        <div class="k">90% in the right folder</div>
+        <p>i ran three local models over 50 real, labelled files with the same prompt and schema the app uses. gemma 4 put 90% in the right folder at about 3 seconds a file on an m1 pro, so it's the default. qwen3.5 9b got 88% and qwen2.5 7b got 76%.</p>
       </div>
     </div>
   </section>
@@ -239,15 +251,19 @@ footer{border-top:1px solid var(--rule);padding:48px 0 60px;margin-top:20px}
     <div class="steps">
       <div class="step">
         <h3>extract</h3>
-        <p>grabs the first ~1200 characters of a file. enough to know what it is, small enough to not blow past the context window.</p>
+        <p>reads the first ~4000 characters of a file, or shrinks the image. enough to know what it is, small enough to not blow past the context window.</p>
       </div>
       <div class="step">
-        <h3>analyze</h3>
-        <p>hands that text to qwen2.5 7b with the schema, and gets back a category, a subject, and a cleaned-up name.</p>
+        <h3>decide</h3>
+        <p>hands that to gemma 4 with the schema, and gets back one line on what the file is, a folder, and a suggested name. then the regex layer checks its work.</p>
       </div>
       <div class="step">
-        <h3>execute</h3>
-        <p>makes the folder, renames to pascalcase, breaks any name collision with an epoch timestamp, and moves the file.</p>
+        <h3>plan</h3>
+        <p>lists every move for you to read, with name clashes already numbered. names that make sense stay as they are.</p>
+      </div>
+      <div class="step">
+        <h3>move</h3>
+        <p>only when you say so, one file at a time, each one logged first so it can be undone.</p>
       </div>
     </div>
   </section>
@@ -259,17 +275,20 @@ footer{border-top:1px solid var(--rule);padding:48px 0 60px;margin-top:20px}
     </div>
     <div class="setup-in">
 <pre><span class="c"># install ollama and pull the model</span>
-ollama pull qwen2.5:7b
+ollama pull gemma4:e4b
 
 <span class="c"># clone and install the deps</span>
 git clone https://github.com/zakiaminn/FrankenSorter.git
 <span class="p">cd</span> FrankenSorter
 pip install -r requirements.txt
 
+<span class="c"># add your courses and folders</span>
+cp config.example.json config.json
+
 <span class="c"># run it</span>
 python3 FrankenSorter.py</pre>
     </div>
-    <p class="deps">deps: customtkinter, ollama, pdfplumber, python-docx, python-pptx, openpyxl</p>
+    <p class="deps">deps: customtkinter, ollama, pdfplumber, python-docx, python-pptx, openpyxl, pillow</p>
   </section>
 
 </div>
